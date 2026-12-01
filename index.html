@@ -2387,7 +2387,7 @@
   <header>
     <div class="header-logo">
       <h1>DPM FindMi</h1>
-      <span>v12.2 Vercel API</span>
+      <span>v12.3 Vercel API</span>
     </div>
 
     <div class="global-search-wrap">
@@ -3174,7 +3174,7 @@
        old shared appMeta had the two apps reloading each other); every client compares on each load, and a
        stale client force-reloads itself with a cache-busting ?v= URL. This is
        the same approach FixMi uses so the two apps stay consistent. */
-    const APP_VERSION = "12.2";
+    const APP_VERSION = "12.3";
     let _versionPublished = false;
 
     function cmpVer(a, b) { // 1 if a>b, -1 if a<b, 0 equal
@@ -6719,12 +6719,29 @@
       return best >= 0.62 ? best : 0;
     }
 
+    // Business TYPE words are stopwords for fuzzy matching but decisive on their
+    // own: "Paradise Car Wash 1" and "Paradise Quick Stop 01" share the number
+    // and the brand, and only the type tells them apart.
+    const MGR_KINDS = [
+      ["cw", /\bcar\s*wash\b|\bcw\b/i],
+      ["ts", /\btravel\s*(stop|center|centre)\b|\bts\b/i],
+      ["qs", /\bquick\s*stop\b|\bqs\b|\bc-?store\b/i],
+      ["bk", /\bburger\s*king\b|\bbk\b/i],
+      ["subway", /\bsubway\b/i]
+    ];
+    function mgrKinds(str) {
+      const out = new Set();
+      MGR_KINDS.forEach(([k, re]) => { if (re.test(String(str || ""))) out.add(k); });
+      return out;
+    }
     // Prebuild per-store token sets once per import.
     function buildStoreMatchIndex() {
       return Object.keys(restaurants).map(id => {
         const r = restaurants[id];
         const numTok = (r.storeNumber || "").replace(/\D/g, "").replace(/^0+/, "");
-        return { id, r, num: numTok, tokens: mgrTokens(r.storeName), nameNums: mgrNumbers(r.storeName) };
+        const kinds = mgrKinds(r.storeName);
+        if (!kinds.size) { const dv = storeDivision(r); if (dv === "bk") kinds.add("bk"); else if (dv === "cstore") kinds.add("qs"); }
+        return { id, r, num: numTok, tokens: mgrTokens(r.storeName), nameNums: mgrNumbers(r.storeName), kinds };
       });
     }
 
@@ -6734,20 +6751,23 @@
       const sNums = mgrNumbers(desc);
       // Store-number signal: any 4+ digit number, or a short number when the
       // description has no location words (e.g. "Paradise Quick Stop 09").
+      const sKinds = mgrKinds(desc);
       const out = [];
       idx.forEach(e => {
         let conf = 0, why = "";
         const numHit = sNums.length && e.num && sNums.indexOf(e.num) !== -1;
         if (numHit) {
           // Long numbers are unambiguous store numbers. A short one (QS 05,
-          // Car Wash 1) is trusted unless the description's words clearly
-          // point at a different store.
-          let contradict = false;
-          if (e.num.length < 4 && sTokens.length && e.tokens.length) {
-            let hit = 0; sTokens.forEach(t => { if (mgrTokenMatch(t, e.tokens)) hit++; });
-            contradict = hit === 0;
+          // Car Wash 1) is shared across business types, so it is only a
+          // starting point: the type words and any other words decide.
+          if (e.num.length >= 4) { conf = 1; why = "store #" + e.num; }
+          else {
+            let hit = 0, sum = 0;
+            sTokens.forEach(t => { const m = mgrTokenMatch(t, e.tokens); if (m) { hit++; sum += m; } });
+            const words = sTokens.length ? sum / sTokens.length : (e.tokens.length ? 0 : 1);
+            conf = 0.8 + 0.2 * words;
+            why = "store #" + e.num + (sTokens.length ? ` + ${hit}/${sTokens.length} words` : "");
           }
-          conf = contradict ? 0.5 : 1; why = "store #" + e.num + (contradict ? " (words differ)" : "");
         } else if (sTokens.length && e.tokens.length) {
           let hit = 0, sum = 0;
           sTokens.forEach(t => { const m = mgrTokenMatch(t, e.tokens); if (m) { hit++; sum += m; } });
@@ -6763,6 +6783,13 @@
             const otherLongNum = sNums.some(n => n.length >= 4 && n !== e.num);
             if (otherLongNum) { conf *= 0.5; why += " (sheet names store #" + sNums.find(n => n.length >= 4) + ")"; }
           }
+        }
+        // Business type: a mismatch ("Car Wash" vs a Quick Stop) is near-disqualifying;
+        // a match nudges the candidate ahead of same-number siblings.
+        if (conf > 0 && sKinds.size) {
+          const shared = [...sKinds].some(k => e.kinds.has(k));
+          if (!shared && e.kinds.size) { conf *= 0.25; why += " (type differs: " + [...e.kinds].join("/") + ")"; }
+          else if (shared) { conf = Math.min(1, conf + 0.02); }
         }
         if (conf > 0) out.push({ id: e.id, conf, why });
       });
