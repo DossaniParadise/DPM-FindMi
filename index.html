@@ -1465,6 +1465,13 @@
     .dt-badge { flex-shrink: 0; display: inline-flex; align-items: center; gap: 1px; font-size: 0.78rem; line-height: 1; margin-left: 2px; cursor: help; letter-spacing: -3px; padding-right: 3px; }
     .card .dt-badge { pointer-events: auto !important; }
     /* Store hours: 24h toggle disables the free-text field. */
+    .mgr-summary { border: 1px solid var(--t-info-line); background: var(--t-info-bg); border-radius: 8px; padding: 8px 10px; margin: 0 0 8px; max-height: 240px; overflow: auto; }
+    .mgr-summary-head { font-size: 0.72rem; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: var(--t-info-fg); margin-bottom: 5px; display: flex; justify-content: space-between; }
+    .mgr-summary-head span { font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--t-muted); }
+    .mgr-summary ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
+    .mgr-summary li { display: flex; gap: 7px; align-items: flex-start; font-size: 0.78rem; line-height: 1.35; color: var(--t-ink); }
+    .mgr-summary-ico { flex: 0 0 18px; text-align: center; }
+    .mgr-summary-none { color: var(--t-ok-fg); border-color: var(--t-ok-line); background: var(--t-ok-bg); font-size: 0.8rem; font-weight: 600; }
     .mgr-editor { display: flex; flex-direction: column; gap: 4px; }
     .mgr-row { display: grid; grid-template-columns: 96px 1fr 118px 26px; gap: 5px; align-items: center; }
     .form-group .mgr-row select, .form-group .mgr-row input { width: 100%; box-sizing: border-box; padding: 4px 6px; font-size: 0.76rem; }
@@ -2380,7 +2387,7 @@
   <header>
     <div class="header-logo">
       <h1>DPM FindMi</h1>
-      <span>v11.9 Vercel API</span>
+      <span>v12.0 Vercel API</span>
     </div>
 
     <div class="global-search-wrap">
@@ -3167,7 +3174,7 @@
        old shared appMeta had the two apps reloading each other); every client compares on each load, and a
        stale client force-reloads itself with a cache-busting ?v= URL. This is
        the same approach FixMi uses so the two apps stay consistent. */
-    const APP_VERSION = "11.9";
+    const APP_VERSION = "12.0";
     let _versionPublished = false;
 
     function cmpVer(a, b) { // 1 if a>b, -1 if a<b, 0 equal
@@ -6743,8 +6750,14 @@
           if (hit) {
             const coverSheet = sum / sTokens.length;          // how much of the sheet's words we explained
             const coverStore = hit / e.tokens.length;         // how much of the store's name we explained
-            conf = 0.7 * coverSheet + 0.3 * coverStore;
+            // Words alone never beat an exact store-number hit (cap below 1), and
+            // if the description carries a long store number that is NOT this
+            // store's, the words are describing a sibling ("Denton 26183" vs
+            // the other Denton) - halve it.
+            conf = Math.min(0.95, 0.7 * coverSheet + 0.3 * coverStore);
             why = hit + " of " + sTokens.length + " name words";
+            const otherLongNum = sNums.some(n => n.length >= 4 && n !== e.num);
+            if (otherLongNum) { conf *= 0.5; why += " (sheet names store #" + sNums.find(n => n.length >= 4) + ")"; }
           }
         }
         if (conf > 0) out.push({ id: e.id, conf, why });
@@ -6900,6 +6913,66 @@
       return { status: "update", idx, was: { phone: e.phone, title: e.title } };
     }
 
+    // Plain-English summary of what this sheet changes, computed from the same
+    // diff the per-store list uses. Shown at the top so nobody has to scroll.
+    function mgrChangeSummary(rows, byStore) {
+      const items = [];   // {kind, html}
+      const label = sid => { const r = restaurants[sid] || {}; return `<strong>${escapeHtml((r.storeName || "").replace(/^burger king\s*/i, "BK ") || r.storeNumber || "?")}</strong>`; };
+      const nm = n => `<strong>${escapeHtml(n || "?")}</strong>`;
+      const ph = p => `<span style="font-family:monospace">${escapeHtml(formatPhoneNumber(p) || p || "—")}</span>`;
+      const stalesByStore = {};   // sid -> [existing managers not in sheet]
+      Object.keys(byStore).forEach(sid => {
+        const r = restaurants[sid]; const exist = Array.isArray(r.managers) ? r.managers : [];
+        const inSheet = byStore[sid].map(i => rows[i]);
+        stalesByStore[sid] = exist.filter(e => !inSheet.some(m => mgrSamePerson(e.name, m.name)));
+      });
+      // Moves: someone stale at store A who appears as NEW at store B.
+      const moved = new Set();
+      Object.keys(byStore).forEach(sid => {
+        byStore[sid].forEach(i => {
+          const m = rows[i]; const d = mgrDiffRow(m);
+          if (d.status !== "new") return;
+          for (const from of Object.keys(stalesByStore)) {
+            if (from === sid) continue;
+            const hit = stalesByStore[from].find(e => mgrSamePerson(e.name, m.name));
+            if (hit) { moved.add(from + "|" + mgrNormName(hit.name)); moved.add("new|" + i); items.push({ kind: 2, html: `${nm(m.name)} moved from ${label(from)} to ${label(sid)} as ${escapeHtml(m.title)}` + (hit.title && hit.title !== m.title ? ` (was ${escapeHtml(hit.title)})` : "") }); break; }
+          }
+        });
+      });
+      Object.keys(byStore).forEach(sid => {
+        const r = restaurants[sid]; const exist = Array.isArray(r.managers) ? r.managers : [];
+        const stale = stalesByStore[sid];
+        byStore[sid].forEach(i => {
+          const m = rows[i]; const d = mgrDiffRow(m);
+          if (d.status === "current" || moved.has("new|" + i)) return;
+          if (d.status === "new") {
+            if (m.title === "GM") {
+              const oldGm = stale.find(e => /^gm$/i.test(e.title || "")) || exist.find(e => /^gm$/i.test(e.title || "") && !mgrSamePerson(e.name, m.name));
+              items.push({ kind: 0, html: `${label(sid)} has a new GM: ${nm(m.name)}` + (oldGm ? ` (was ${escapeHtml(oldGm.name)})` : "") });
+            } else {
+              items.push({ kind: 3, html: `${nm(m.name)} joined ${label(sid)} as ${escapeHtml(m.title)}` });
+            }
+            return;
+          }
+          // update: title and/or phone
+          const was = d.was || {};
+          const titleChanged = (was.title || "").trim().toLowerCase() !== (m.title || "").trim().toLowerCase();
+          const phoneChanged = mgrDigits(was.phone) !== mgrDigits(m.phone);
+          if (titleChanged) items.push({ kind: m.title === "GM" ? 0 : 1, html: `${nm(m.name)} is now ${escapeHtml(m.title)} at ${label(sid)} (was ${escapeHtml(was.title || "—")})` });
+          if (phoneChanged) items.push({ kind: 4, html: `${nm(m.name)} (${label(sid)}) changed phone: ${ph(was.phone)} → ${ph(m.phone)}` });
+        });
+        stale.forEach(e => {
+          if (moved.has(sid + "|" + mgrNormName(e.name))) return;
+          items.push({ kind: 5, html: `${nm(e.name)} (${escapeHtml(e.title || "")}) is no longer listed at ${label(sid)} — ${_mgrRemoveStale ? "<span style='color:var(--t-bad-fg)'>will be removed</span>" : "kept until you tick “remove”"}` });
+        });
+      });
+      // Stores in this sheet that have nobody titled GM - worth a glance.
+      const noGm = Object.keys(byStore).filter(sid => !byStore[sid].some(i => rows[i].title === "GM"));
+      if (noGm.length) items.push({ kind: 6, html: `No GM listed in this sheet for: ${noGm.map(label).join(", ")}` });
+      items.sort((a, b) => a.kind - b.kind);
+      return items;
+    }
+
     function renderMgrPreview() {
       const rows = _mgrImportRows || [];
       const live = rows.filter(m => !m.removed);
@@ -6938,6 +7011,17 @@
         <input type="checkbox" ${_mgrRemoveStale ? "checked" : ""} onchange="_mgrRemoveStale=this.checked; renderMgrPreview();">
         <span>Also remove existing contacts who are <strong>not</strong> in this sheet (treat sheet as the current roster)</span>
       </label>`;
+      // ---- What's changing (summary) ----
+      const changes = mgrChangeSummary(rows, byStore);
+      if (changes.length) {
+        const KIND_ICON = ["👑", "🔁", "🚚", "➕", "📞", "➖", "⚠️"];
+        html += `<div class="mgr-summary">
+          <div class="mgr-summary-head">What this sheet changes <span>${changes.length} item${changes.length === 1 ? "" : "s"}</span></div>
+          <ul>${changes.map(c => `<li><span class="mgr-summary-ico">${KIND_ICON[c.kind] || "•"}</span><span>${c.html}</span></li>`).join("")}</ul>
+        </div>`;
+      } else if (matched.length) {
+        html += `<div class="mgr-summary mgr-summary-none">No changes — everyone in this sheet already matches what's on file.</div>`;
+      }
       html += `<div style="max-height:260px; overflow:auto; border:1px solid var(--t-line-2); border-radius:6px;">`;
       // Stores in number order too.
       Object.keys(byStore).sort((a, b) => {
