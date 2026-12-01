@@ -1316,6 +1316,11 @@
        appear once "Unlock Editing" is on (body gets .editing-unlocked). Viewers
        see a clean, read-only directory. Export stays available to everyone. */
     .edit-only { display: none !important; }
+    mark.sh { background: #fde68a; color: #1f2937; padding: 0 2px; border-radius: 3px; font-weight: 700; }
+    html[data-theme="dark"] mark.sh { background: #b45309; color: #fff; }
+    .match-hint { font-size: 0.74rem; color: var(--t-muted); margin: 3px 0 0 22px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .match-hint-label { font-weight: 700; color: var(--t-faint); text-transform: uppercase; font-size: 0.62rem; letter-spacing: .05em; margin-right: 4px; }
+    @media (max-width: 768px) { .match-hint { margin-left: 4px; } }
     .cf-private { display: none; }
     body.editing-unlocked .cf-private { display: block; }
     .card-actions { display: none; }
@@ -2375,7 +2380,7 @@
   <header>
     <div class="header-logo">
       <h1>DPM FindMi</h1>
-      <span>v11.8 Vercel API</span>
+      <span>v11.9 Vercel API</span>
     </div>
 
     <div class="global-search-wrap">
@@ -3162,7 +3167,7 @@
        old shared appMeta had the two apps reloading each other); every client compares on each load, and a
        stale client force-reloads itself with a cache-busting ?v= URL. This is
        the same approach FixMi uses so the two apps stay consistent. */
-    const APP_VERSION = "11.8";
+    const APP_VERSION = "11.9";
     let _versionPublished = false;
 
     function cmpVer(a, b) { // 1 if a>b, -1 if a<b, 0 equal
@@ -3679,6 +3684,7 @@
       updateFilterBars();
       populateStoreFilters();
       mSyncCounts();
+      applySearchHighlights(document);
     }
 
     function toggleVpExpand(vpId) {
@@ -4243,10 +4249,82 @@
 
     // Returns true if the item should show given the current global query.
     // Pass any number of field values; they're joined and matched.
+    // A query made of digits (with any of ( ) - . + or spaces) is treated as a
+    // phone fragment: both sides are reduced to digits, so "817-555", "(817) 555"
+    // and "817555" all find a phone stored as "817-555-0199" (or "(817) 555-0199").
+    function searchPhoneDigits(q) {
+      const t = String(q || "").trim();
+      if (!t || !/^[\d\s()+.\-]+$/.test(t)) return "";
+      const d = t.replace(/\D/g, "");
+      return d.length >= 3 ? d : "";
+    }
     function globalMatch(...fields) {
       if (!globalSearchQuery) return true;
       const hay = fields.filter(Boolean).join(" ").toLowerCase();
-      return hay.indexOf(globalSearchQuery) !== -1;
+      if (hay.indexOf(globalSearchQuery) !== -1) return true;
+      const qd = searchPhoneDigits(globalSearchQuery);
+      return !!qd && hay.replace(/\D/g, "").indexOf(qd) !== -1;
+    }
+    // Does one value match the current query (text or phone-digit)?
+    function searchValueMatches(v) {
+      if (!globalSearchQuery) return false;
+      const t = String(v == null ? "" : v);
+      if (t.toLowerCase().indexOf(globalSearchQuery) !== -1) return true;
+      const qd = searchPhoneDigits(globalSearchQuery);
+      return !!qd && t.replace(/\D/g, "").indexOf(qd) !== -1;
+    }
+    // HTML for a value with the matching part wrapped in <mark>. Phone-digit
+    // matches mark the whole value (the formatting characters break a substring).
+    function searchHighlightHtml(v) {
+      const t = String(v == null ? "" : v);
+      if (!globalSearchQuery) return escapeHtml(t);
+      const i = t.toLowerCase().indexOf(globalSearchQuery);
+      if (i !== -1) return escapeHtml(t.slice(0, i)) + `<mark class="sh">${escapeHtml(t.slice(i, i + globalSearchQuery.length))}</mark>` + escapeHtml(t.slice(i + globalSearchQuery.length));
+      const qd = searchPhoneDigits(globalSearchQuery);
+      if (qd && t.replace(/\D/g, "").indexOf(qd) !== -1) return `<mark class="sh">${escapeHtml(t)}</mark>`;
+      return escapeHtml(t);
+    }
+    // Every searchable field of a store, labelled, so a collapsed tile can say
+    // WHICH hidden field matched ("GM: Lorie Clark", "Cell: 817-555-0199").
+    function storeSearchFields(r) {
+      const out = [];
+      const add = (label, value) => { if (value) out.push({ label, value: String(value) }); };
+      add("Store #", r.storeNumber); add("Name", r.storeName);
+      add("Address", r.address); add("Phone", formatPhoneNumber(r.phone) || r.phone); add("Email", r.email);
+      storeManagersOf(r).forEach(m => { add(m.title || "Mgr", m.name); add((m.title || "Mgr") + " cell", formatPhoneNumber(m.phone) || m.phone); });
+      getCoachIds(r).forEach(id => { const c = areaCoaches[id]; if (c) { add("DM", c.name); add("DM email", c.email); add("DM phone", formatPhoneNumber(c.phone) || c.phone); } });
+      if (r.assignedDirectorId && directors[r.assignedDirectorId]) { const d = directors[r.assignedDirectorId]; add("Director", d.name); add("Director email", d.email); add("Director phone", formatPhoneNumber(d.phone) || d.phone); }
+      getTechIds(r).forEach(id => { const t = repairTechnicians[id]; if (t) { add("Tech", t.name); add("Tech phone", formatPhoneNumber(t.phone) || t.phone); } });
+      add("Entity", (r.assignedEntityId && entities[r.assignedEntityId]) ? entities[r.assignedEntityId].name : (r.entity || ""));
+      storeHoursLines(r).forEach(l => add(l.label === "Hours" ? "Hours" : l.label + " hours", l.text));
+      if (r.hasPlayground) add("Feature", "Playground"); if (r.hasStarlink) add("Feature", "Starlink site"); if (dtLanesText(r)) add("Feature", dtLanesText(r));
+      return out;
+    }
+    // First matching field that is NOT visible on the collapsed tile.
+    function storeSearchHint(r) {
+      if (!globalSearchQuery) return "";
+      const f = storeSearchFields(r).find(x => x.label !== "Store #" && x.label !== "Name" && searchValueMatches(x.value));
+      return f ? `<div class="match-hint"><span class="match-hint-label">${escapeHtml(f.label)}</span> ${searchHighlightHtml(f.value)}</div>` : "";
+    }
+    // After a render: mark matches inside open cards and pop open the fold
+    // (Hours / Personnel) that holds one, so the hit is never hidden.
+    function applySearchHighlights(root) {
+      if (!globalSearchQuery) return;
+      const q = globalSearchQuery, qd = searchPhoneDigits(q);
+      (root || document).querySelectorAll(".cards-list .card .cf-value, .cards-list .card .card-title > span:not(.store-badge):not(.drag-grip), .cards-list .card .staff-jobtitle").forEach(el => {
+        if (el.querySelector("mark.sh") || el.children.length) return;   // plain text only
+        const t = el.textContent || "";
+        if (!t) return;
+        const i = t.toLowerCase().indexOf(q);
+        if (i !== -1) el.innerHTML = escapeHtml(t.slice(0, i)) + `<mark class="sh">${escapeHtml(t.slice(i, i + q.length))}</mark>` + escapeHtml(t.slice(i + q.length));
+        else if (qd && t.replace(/\D/g, "").indexOf(qd) !== -1 && t.replace(/\D/g, "").length >= 7) el.innerHTML = `<mark class="sh">${escapeHtml(t)}</mark>`;
+      });
+      (root || document).querySelectorAll(".cards-list .card .cf-fold").forEach(fold => {
+        if (!fold.querySelector("mark.sh") || fold.classList.contains("open")) return;
+        fold.classList.add("open");
+        const btn = fold.previousElementSibling;
+        if (btn && btn.classList.contains("cf-fold-btn")) btn.setAttribute("aria-expanded", "true");
+      });
     }
 
     // Office main line. A Support Staff phone entered as just an extension
@@ -5104,6 +5182,7 @@
               </div>
               <span class="tile-chevron" aria-hidden="true">›</span>
             </div>
+            ${storeSearchHint(rest)}
           `;
         }
         parentContainer.appendChild(card);
@@ -5567,7 +5646,7 @@
     // Keep the phone Filters button's count in step with the filters.
     (function hookFilterBadge() {
       const orig = renderRestaurants;
-      renderRestaurants = function () { const r = orig.apply(this, arguments); try { mSyncFilterBadge(); } catch (e) {} return r; };
+      renderRestaurants = function () { const r = orig.apply(this, arguments); try { mSyncFilterBadge(); applySearchHighlights(document.getElementById("restaurantsList")); } catch (e) {} return r; };
     })();
 
     // 7. CRUD MODAL OPERATIONS
