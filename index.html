@@ -2387,7 +2387,7 @@
   <header>
     <div class="header-logo">
       <h1>DPM FindMi</h1>
-      <span>v12.3 Vercel API</span>
+      <span>v12.4 Vercel API</span>
     </div>
 
     <div class="global-search-wrap">
@@ -3174,7 +3174,7 @@
        old shared appMeta had the two apps reloading each other); every client compares on each load, and a
        stale client force-reloads itself with a cache-busting ?v= URL. This is
        the same approach FixMi uses so the two apps stay consistent. */
-    const APP_VERSION = "12.3";
+    const APP_VERSION = "12.4";
     let _versionPublished = false;
 
     function cmpVer(a, b) { // 1 if a>b, -1 if a<b, 0 equal
@@ -9277,6 +9277,16 @@
           .filter(id => repairTechnicians[id])
           .map(id => ({ key: "tech:" + id, label: repairTechnicians[id].name }));
       }
+      if (__mapColorBy === "coach") {
+        // Every District Manager is their own legend entry. A store with two
+        // DMs belongs to both: split pin, lights up under either one.
+        const ids = getCoachIds(rest).filter(id => areaCoaches[id]);
+        if (!ids.length) return [];
+        // Put the selected DM first so the pin's leading colour is theirs.
+        const ordered = (selectedCoachId && ids.indexOf(selectedCoachId) !== -1)
+          ? [selectedCoachId].concat(ids.filter(id => id !== selectedCoachId)) : ids;
+        return ordered.map(id => ({ key: "coach:" + id, label: areaCoaches[id].name }));
+      }
       const g = __mapGroupOf(rest);
       return g ? [g] : [];
     }
@@ -9294,8 +9304,7 @@
         const pick = (selectedCoachId && ids.indexOf(selectedCoachId) !== -1)
           ? selectedCoachId
           : ids[0];
-        const extra = ids.length > 1 ? ` +${ids.length - 1}` : "";
-        return { key: "coach:" + pick, label: areaCoaches[pick].name + extra };
+        return { key: "coach:" + pick, label: areaCoaches[pick].name };
       }
       if (__mapColorBy === "director") {
         if (rest.assignedDirectorId && directors[rest.assignedDirectorId])
@@ -9308,8 +9317,7 @@
         const pick = (selectedTechnicianId && ids.indexOf(selectedTechnicianId) !== -1)
           ? selectedTechnicianId
           : ids[0];
-        const extra = ids.length > 1 ? ` +${ids.length - 1}` : "";
-        return { key: "tech:" + pick, label: repairTechnicians[pick].name + extra };
+        return { key: "tech:" + pick, label: repairTechnicians[pick].name };
       }
       if (__mapColorBy === "entity") {
         // Resolve to the entity name via the structured link when valid,
